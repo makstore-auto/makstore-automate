@@ -19,7 +19,7 @@ import json
 from onbuy_client import BASE_URL, OnBuyClient
 import held_skus
 import listings_cache
-from retry_utils import with_retry
+from retry_utils import RateLimitError, with_retry
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -199,7 +199,14 @@ def main():
     fixed = failed = 0
     for c in range(0, len(payload), 500):
         chunk = payload[c:c + 500]
-        results = onbuy.update_listings_by_sku_batch(chunk)
+        try:
+            results = onbuy.update_listings_by_sku_batch(chunk)
+        except RateLimitError:
+            # OnBuy's 240 PUTs/hour budget is spent. The rows still drifted are re-found and
+            # pushed by the next sweep, so stop cleanly instead of failing the run (2026-12-18).
+            log.warning("FIX stopped: OnBuy PUT budget exhausted - %d row(s) left for the next sweep",
+                        len(payload) - c)
+            break
         outcome = {str((r or {}).get("sku") or "").strip(): str((r or {}).get("error") or "").strip()
                    for r in results or []}
         for sku, _p, _s in chunk:
