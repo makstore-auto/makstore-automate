@@ -11,6 +11,7 @@ import os
 import time
 
 import gspread
+import requests
 from oauth2client.service_account import ServiceAccountCredentials
 
 import sheet_tabs
@@ -136,7 +137,16 @@ def main():
     if not onbuy.authenticate():
         raise SystemExit("OnBuy auth failed")
     sheet, defended = sheet_rows()
-    live = live_listings(onbuy)
+    try:
+        live = live_listings(onbuy)
+    except requests.exceptions.HTTPError as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", 0)
+        if status in (429, 500, 502, 503):
+            # OnBuy's GET quota/availability outlasted the pager's retries - the next
+            # sweep retries soon; a skip, not a failure (2026-12-19).
+            log.warning("audit skipped: OnBuy listings page kept answering %s - the next sweep retries", status)
+            return
+        raise
     log.info("sheet rows with SKU: %d | live listings: %d", len(sheet), len(live))
 
     # Listings that show ANOTHER product (hold_at_zero_skus.txt + what tonight's zero step found) never get the sheet's price/stock:
